@@ -1,5 +1,6 @@
 #include <stddef.h>
 #include <stdint.h>
+#include "alloc.h"
 #include "api.h"
 #include "fips202/fips202.h"
 #include "params.h"
@@ -83,22 +84,38 @@ static inline int geng_derand(poly *g, poly *ginv,
 *
 * Returns:     none.
 **************************************************/
-static inline void crypto_kem_keypair_derand(uint8_t *pk, uint8_t *sk,
-                                             const poly *f,  const poly *finv,
-                                             const poly *g,  const poly *ginv)
+static inline int crypto_kem_keypair_derand(uint8_t *pk, uint8_t *sk,
+                                            const poly *f,  const poly *finv,
+                                            const poly *g,  const poly *ginv
+#ifdef NTRUPLUS_CONFIG_CONTEXT_PARAMETER
+                                            ,
+                                            NTRUPLUS_CONFIG_CONTEXT_PARAMETER_TYPE context
+#endif
+                                            )
 {
-    poly h, hinv;
+    int ret = NTRUPLUS_SUCCESS;
+    NTRUPLUS_ALLOC(h, poly, 1, context);
+    NTRUPLUS_ALLOC(hinv, poly, 1, context);
 
-    poly_basemul(&h, g, finv);
-    poly_basemul(&hinv, f, ginv);
+    if (h == NULL || hinv == NULL)
+    {
+        ret = NTRUPLUS_OUT_OF_MEMORY;
+        goto cleanup;
+    }
 
-    poly_tobytes(pk, &h);
+    poly_basemul(h, g, finv);
+    poly_basemul(hinv, f, ginv);
+
+    poly_tobytes(pk, h);
     poly_tobytes(sk, f);
-    poly_tobytes(sk + NTRUPLUS_POLYBYTES, &hinv);
+    poly_tobytes(sk + NTRUPLUS_POLYBYTES, hinv);
     hash_f(sk + 2*NTRUPLUS_POLYBYTES, pk);
 
-    poly_clear(&h);
-    poly_clear(&hinv);
+cleanup:
+    NTRUPLUS_FREE(hinv, poly, 1, context);
+    NTRUPLUS_FREE(h, poly, 1, context);
+
+    return ret;
 }
 
 /*************************************************
@@ -116,37 +133,51 @@ static inline void crypto_kem_keypair_derand(uint8_t *pk, uint8_t *sk,
 *
 * Returns:     NTRUPLUS_SUCCESS.
 **************************************************/
-int crypto_kem_keypair(unsigned char *pk, unsigned char *sk)
+int crypto_kem_keypair(unsigned char *pk, unsigned char *sk
+#ifdef NTRUPLUS_CONFIG_CONTEXT_PARAMETER
+                       ,
+                       NTRUPLUS_CONFIG_CONTEXT_PARAMETER_TYPE context
+#endif
+                       )
 {
-    uint8_t coins[NTRUPLUS_SYMBYTES];
-    uint8_t buf[NTRUPLUS_N/4];
-    int     r;
+    int r;
+    NTRUPLUS_ALLOC(coins, uint8_t, NTRUPLUS_SYMBYTES, context);
+    NTRUPLUS_ALLOC(buf, uint8_t, NTRUPLUS_N/4, context);
+    NTRUPLUS_ALLOC(f, poly, 1, context);
+    NTRUPLUS_ALLOC(finv, poly, 1, context);
+    NTRUPLUS_ALLOC(g, poly, 1, context);
+    NTRUPLUS_ALLOC(ginv, poly, 1, context);
 
-    poly f, finv;
-    poly g, ginv;
+    if (coins == NULL || buf == NULL || f == NULL || finv == NULL ||
+        g == NULL || ginv == NULL)
+    {
+        r = NTRUPLUS_OUT_OF_MEMORY;
+        goto cleanup;
+    }
 
     do {
-        randombytes(coins, sizeof coins);
-        r = genf_derand(&f, &finv, buf, coins);
+        randombytes(coins, NTRUPLUS_SYMBYTES);
+        r = genf_derand(f, finv, buf, coins);
         ntruplus_declassify(&r, sizeof r);
     } while (r);
 
     do {
-        randombytes(coins, sizeof coins);
-        r = geng_derand(&g, &ginv, buf, coins);
+        randombytes(coins, NTRUPLUS_SYMBYTES);
+        r = geng_derand(g, ginv, buf, coins);
         ntruplus_declassify(&r, sizeof r);
     } while (r);
 
-    crypto_kem_keypair_derand(pk, sk, &f, &finv, &g, &ginv);
+    r = crypto_kem_keypair_derand NTRUPLUS_CONTEXT_PARAMETERS_6(pk, sk, f, finv, g, ginv, context);
 
-    u8_clear(coins, sizeof coins);
-    u8_clear(buf, sizeof buf);
-    poly_clear(&f);
-    poly_clear(&finv);
-    poly_clear(&g);
-    poly_clear(&ginv);
+cleanup:
+    NTRUPLUS_FREE(ginv, poly, 1, context);
+    NTRUPLUS_FREE(g, poly, 1, context);
+    NTRUPLUS_FREE(finv, poly, 1, context);
+    NTRUPLUS_FREE(f, poly, 1, context);
+    NTRUPLUS_FREE(buf, uint8_t, NTRUPLUS_N/4, context);
+    NTRUPLUS_FREE(coins, uint8_t, NTRUPLUS_SYMBYTES, context);
 
-    return NTRUPLUS_SUCCESS;
+    return r;
 }
 
 /*************************************************
@@ -168,20 +199,36 @@ int crypto_kem_keypair(unsigned char *pk, unsigned char *sk)
 **************************************************/
 static inline int crypto_kem_enc_derand(uint8_t *ct, uint8_t *ss,
                                         const uint8_t *pk,
-                                        const uint8_t *coins)
+                                        const uint8_t *coins
+#ifdef NTRUPLUS_CONFIG_CONTEXT_PARAMETER
+                                        ,
+                                        NTRUPLUS_CONFIG_CONTEXT_PARAMETER_TYPE context
+#endif
+                                        )
 {
-    uint8_t msg[HASH_H_INBYTES];
-    uint8_t buf0[HASH_H_OUTBYTES];
-    uint8_t buf1[HASH_G_INBYTES];
+    int ret = NTRUPLUS_SUCCESS;
+    NTRUPLUS_ALLOC(msg, uint8_t, HASH_H_INBYTES, context);
+    NTRUPLUS_ALLOC(buf0, uint8_t, HASH_H_OUTBYTES, context);
+    NTRUPLUS_ALLOC(buf1, uint8_t, HASH_G_INBYTES, context);
+    NTRUPLUS_ALLOC(c, poly, 1, context);
+    NTRUPLUS_ALLOC(h, poly, 1, context);
+    NTRUPLUS_ALLOC(r, poly, 1, context);
+    NTRUPLUS_ALLOC(m, poly, 1, context);
 
-    poly c, h, r, m;
+    if (msg == NULL || buf0 == NULL || buf1 == NULL || c == NULL ||
+        h == NULL || r == NULL || m == NULL)
+    {
+        ret = NTRUPLUS_OUT_OF_MEMORY;
+        goto cleanup;
+    }
 
-    if (poly_frombytes(&h, pk))
+    if (poly_frombytes(h, pk))
     {
         u8_clear(ct, NTRUPLUS_CIPHERTEXTBYTES);
         u8_clear(ss, NTRUPLUS_SSBYTES);
 
-        return NTRUPLUS_FAILURE;
+        ret = NTRUPLUS_FAILURE;
+        goto cleanup;
     }
 
     for (size_t i = 0; i < NTRUPLUS_N/8; i++)
@@ -190,28 +237,31 @@ static inline int crypto_kem_enc_derand(uint8_t *ct, uint8_t *ss,
     hash_f(msg + NTRUPLUS_N/8, pk);
     hash_h(buf0, msg);
 
-    poly_cbd1(&r, buf0 + NTRUPLUS_SYMBYTES);
-    poly_ntt(&r);
+    poly_cbd1(r, buf0 + NTRUPLUS_SYMBYTES);
+    poly_ntt(r);
 
-    poly_tobytes(buf1, &r);
+    poly_tobytes(buf1, r);
     hash_g(buf1, buf1);
-    poly_sotp_encode(&m, msg, buf1);
-    poly_ntt(&m);
+    poly_sotp_encode(m, msg, buf1);
+    poly_ntt(m);
 
-    poly_basemul(&c, &h, &r);
-    poly_add(&c, &c, &m);
-    poly_tobytes(ct, &c);
+    poly_basemul(c, h, r);
+    poly_add(c, c, m);
+    poly_tobytes(ct, c);
 
     for (size_t i = 0; i < NTRUPLUS_SSBYTES; i++)
         ss[i] = buf0[i];
 
-    u8_clear(msg, sizeof msg);
-    u8_clear(buf0, sizeof buf0);
-    u8_clear(buf1, sizeof buf1);
-    poly_clear(&r);
-    poly_clear(&m);
+cleanup:
+    NTRUPLUS_FREE(m, poly, 1, context);
+    NTRUPLUS_FREE(r, poly, 1, context);
+    NTRUPLUS_FREE(h, poly, 1, context);
+    NTRUPLUS_FREE(c, poly, 1, context);
+    NTRUPLUS_FREE(buf1, uint8_t, HASH_G_INBYTES, context);
+    NTRUPLUS_FREE(buf0, uint8_t, HASH_H_OUTBYTES, context);
+    NTRUPLUS_FREE(msg, uint8_t, HASH_H_INBYTES, context);
 
-    return NTRUPLUS_SUCCESS;
+    return ret;
 }
 
 /*************************************************
@@ -233,14 +283,27 @@ static inline int crypto_kem_enc_derand(uint8_t *ct, uint8_t *ss,
 *              cleared to zero.
 **************************************************/
 int crypto_kem_enc(unsigned char *ct, unsigned char *ss,
-                   const unsigned char *pk)
+                   const unsigned char *pk
+#ifdef NTRUPLUS_CONFIG_CONTEXT_PARAMETER
+                   ,
+                   NTRUPLUS_CONFIG_CONTEXT_PARAMETER_TYPE context
+#endif
+                   )
 {
-    uint8_t coins[NTRUPLUS_N/8];
-    int     ret;
+    int ret;
+    NTRUPLUS_ALLOC(coins, uint8_t, NTRUPLUS_N/8, context);
 
-    randombytes(coins, sizeof coins);
-    ret = crypto_kem_enc_derand(ct, ss, pk, coins);
-    u8_clear(coins, sizeof coins);
+    if (coins == NULL)
+    {
+        ret = NTRUPLUS_OUT_OF_MEMORY;
+        goto cleanup;
+    }
+
+    randombytes(coins, NTRUPLUS_N/8);
+    ret = crypto_kem_enc_derand NTRUPLUS_CONTEXT_PARAMETERS_4(ct, ss, pk, coins, context);
+
+cleanup:
+    NTRUPLUS_FREE(coins, uint8_t, NTRUPLUS_N/8, context);
     return ret;
 }
 
@@ -261,49 +324,66 @@ int crypto_kem_enc(unsigned char *ct, unsigned char *ss,
 * Returns:     NTRUPLUS_SUCCESS on success; NTRUPLUS_FAILURE otherwise.
 **************************************************/
 int crypto_kem_dec(unsigned char *ss, const unsigned char *ct,
-                   const unsigned char *sk)
+                   const unsigned char *sk
+#ifdef NTRUPLUS_CONFIG_CONTEXT_PARAMETER
+                   ,
+                   NTRUPLUS_CONFIG_CONTEXT_PARAMETER_TYPE context
+#endif
+                   )
 {
-    uint8_t msg[HASH_H_INBYTES];
-    uint8_t buf0[HASH_G_INBYTES];
-    uint8_t buf1[HASH_G_INBYTES];
-    uint8_t buf2[HASH_H_OUTBYTES];
-
     int8_t fail = NTRUPLUS_FAILURE;
+    NTRUPLUS_ALLOC(msg, uint8_t, HASH_H_INBYTES, context);
+    NTRUPLUS_ALLOC(buf0, uint8_t, HASH_G_INBYTES, context);
+    NTRUPLUS_ALLOC(buf1, uint8_t, HASH_G_INBYTES, context);
+    NTRUPLUS_ALLOC(buf2, uint8_t, HASH_H_OUTBYTES, context);
+    NTRUPLUS_ALLOC(c, poly, 1, context);
+    NTRUPLUS_ALLOC(f, poly, 1, context);
+    NTRUPLUS_ALLOC(hinv, poly, 1, context);
+    NTRUPLUS_ALLOC(r0, poly, 1, context);
+    NTRUPLUS_ALLOC(r1, poly, 1, context);
+    NTRUPLUS_ALLOC(m0, poly, 1, context);
+    NTRUPLUS_ALLOC(m1, poly, 1, context);
 
-    poly c, f, hinv;
-    poly r0, r1;
-    poly m0, m1;
+    if (msg == NULL || buf0 == NULL || buf1 == NULL || buf2 == NULL ||
+        c == NULL || f == NULL || hinv == NULL || r0 == NULL ||
+        r1 == NULL || m0 == NULL || m1 == NULL)
+    {
+        u8_clear(ss, NTRUPLUS_SSBYTES);
+        fail = NTRUPLUS_OUT_OF_MEMORY;
 
-    if (poly_frombytes(&c, ct) ||
-        poly_frombytes(&f, sk) ||
-        poly_frombytes(&hinv, sk + NTRUPLUS_POLYBYTES))
+        goto cleanup;
+    }
+
+    if (poly_frombytes(c, ct) ||
+        poly_frombytes(f, sk) ||
+        poly_frombytes(hinv, sk + NTRUPLUS_POLYBYTES))
     {
         u8_clear(ss, NTRUPLUS_SSBYTES);
 
         goto cleanup;
     }
 
-    poly_basemul(&m0, &c, &f);
-    poly_invntt(&m0);
-    poly_crepmod3(&m0);
+    poly_basemul(m0, c, f);
+    poly_invntt(m0);
+    poly_crepmod3(m0);
 
-    m1 = m0;
-    poly_ntt(&m1);
-    poly_sub(&c, &c, &m1);
-    poly_basemul(&r1, &c, &hinv);
+    *m1 = *m0;
+    poly_ntt(m1);
+    poly_sub(c, c, m1);
+    poly_basemul(r1, c, hinv);
 
-    poly_tobytes(buf0, &r1);
+    poly_tobytes(buf0, r1);
     hash_g(buf1, buf0);
-    fail = poly_sotp_decode(msg, &m0, buf1);
+    fail = poly_sotp_decode(msg, m0, buf1);
 
     for (size_t i = 0; i < HASH_F_OUTBYTES; i++)
         msg[i + NTRUPLUS_N/8] = sk[i + 2*NTRUPLUS_POLYBYTES];
 
     hash_h(buf2, msg);
 
-    poly_cbd1(&r0, buf2 + NTRUPLUS_SSBYTES);
-    poly_ntt(&r0);
-    poly_tobytes(buf1, &r0);
+    poly_cbd1(r0, buf2 + NTRUPLUS_SSBYTES);
+    poly_ntt(r0);
+    poly_tobytes(buf1, r0);
 
     fail |= u8_verify(buf0, buf1, NTRUPLUS_POLYBYTES);
 
@@ -311,17 +391,17 @@ int crypto_kem_dec(unsigned char *ss, const unsigned char *ct,
         ss[i] = buf2[i] & ~(-fail);
 
 cleanup:
-    u8_clear(msg, sizeof msg);
-    u8_clear(buf0, sizeof buf0);
-    u8_clear(buf1, sizeof buf1);
-    u8_clear(buf2, sizeof buf2);
-    poly_clear(&c);
-    poly_clear(&f);
-    poly_clear(&hinv);
-    poly_clear(&r0);
-    poly_clear(&r1);
-    poly_clear(&m0);
-    poly_clear(&m1);
+    NTRUPLUS_FREE(m1, poly, 1, context);
+    NTRUPLUS_FREE(m0, poly, 1, context);
+    NTRUPLUS_FREE(r1, poly, 1, context);
+    NTRUPLUS_FREE(r0, poly, 1, context);
+    NTRUPLUS_FREE(hinv, poly, 1, context);
+    NTRUPLUS_FREE(f, poly, 1, context);
+    NTRUPLUS_FREE(c, poly, 1, context);
+    NTRUPLUS_FREE(buf2, uint8_t, HASH_H_OUTBYTES, context);
+    NTRUPLUS_FREE(buf1, uint8_t, HASH_G_INBYTES, context);
+    NTRUPLUS_FREE(buf0, uint8_t, HASH_G_INBYTES, context);
+    NTRUPLUS_FREE(msg, uint8_t, HASH_H_INBYTES, context);
 
     return fail;
 }
